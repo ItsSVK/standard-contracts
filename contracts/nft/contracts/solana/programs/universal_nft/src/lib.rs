@@ -3,47 +3,7 @@ use anchor_lang::prelude::*;
 pub mod instructions;
 pub mod state;
 
-// Inline instruction contexts to avoid Anchor macro issues
-#[derive(Accounts)]
-pub struct Initialize<'info> {
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    #[account(init, payer = payer, space = 8 + 256, seeds = [b"config"], bump)]
-    pub config: Account<'info, state::Config>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct MintLocal<'info> {
-    #[account(mut, seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, state::Config>,
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct BurnAndSend<'info> {
-    #[account(mut, seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, state::Config>,
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct OnCall<'info> {
-    #[account(mut, seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, state::Config>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct OnRevert<'info> {
-    #[account(mut)]
-    pub authority: Signer<'info>,
-    pub system_program: Program<'info, System>,
-}
+use instructions::{initialize::*, mint_local::*, burn_and_send::*, on_call::*, on_revert::*};
 
 declare_id!("GTC22TGi2sabvNV7ZooPpHVdFL2iFLbGK9SwFaS8i8Rd");
 
@@ -51,36 +11,44 @@ declare_id!("GTC22TGi2sabvNV7ZooPpHVdFL2iFLbGK9SwFaS8i8Rd");
 pub mod universal_nft {
     use super::*;
 
-    pub fn initialize(ctx: Context<Initialize>, name: String, symbol: String) -> Result<()> {
-        let config = &mut ctx.accounts.config;
-        config.authority = ctx.accounts.payer.key();
-        config.name = name;
-        config.symbol = symbol;
-        config.bump = ctx.bumps.config;
-        config.counter = 0;
-        Ok(())
+    /// Initialize the Universal NFT program with configuration
+    pub fn initialize(
+        ctx: Context<Initialize>, 
+        name: String, 
+        symbol: String, 
+        gateway_program: Pubkey,
+        chain_id: u64
+    ) -> Result<()> {
+        instructions::initialize::handler(ctx, name, symbol, gateway_program, chain_id)
     }
 
-    pub fn mint_local(ctx: Context<MintLocal>, uri: String) -> Result<()> {
-        let config = &mut ctx.accounts.config;
-        config.counter += 1;
-        msg!("Minted local NFT with URI {}", uri);
-        Ok(())
+    /// Mint a new NFT locally on Solana
+    pub fn mint_nft(
+        ctx: Context<MintLocal>, 
+        name: String, 
+        symbol: String, 
+        uri: String
+    ) -> Result<()> {
+        instructions::mint_local::handler(ctx, name, symbol, uri)
     }
 
-    pub fn burn_and_send(ctx: Context<BurnAndSend>, dest_chain: u64, recipient: [u8; 32]) -> Result<()> {
-        msg!("Burn NFT and send message to chain {} recipient {:?}", dest_chain, recipient);
-        Ok(())
+    /// Burn NFT and send cross-chain message
+    pub fn burn_and_send(
+        ctx: Context<BurnAndSend>, 
+        dest_chain_id: u64, 
+        recipient: Vec<u8>
+    ) -> Result<()> {
+        instructions::burn_and_send::handler(ctx, dest_chain_id, recipient)
     }
 
-    pub fn on_call(ctx: Context<OnCall>, data: Vec<u8>) -> Result<()> {
-        msg!("on_call invoked with data len {}", data.len());
-        Ok(())
+    /// Handle incoming cross-chain NFT transfers
+    pub fn on_call(ctx: Context<OnCall>, payload_data: Vec<u8>) -> Result<()> {
+        instructions::on_call::handler(ctx, payload_data)
     }
 
-    pub fn on_revert(ctx: Context<OnRevert>, data: Vec<u8>) -> Result<()> {
-        msg!("on_revert invoked with data len {}", data.len());
-        Ok(())
+    /// Handle failed cross-chain transfers (restore NFT)
+    pub fn on_revert(ctx: Context<OnRevert>, payload_data: Vec<u8>) -> Result<()> {
+        instructions::on_revert::handler(ctx, payload_data)
     }
 }
 
