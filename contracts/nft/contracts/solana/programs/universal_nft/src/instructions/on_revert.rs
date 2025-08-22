@@ -8,9 +8,9 @@ use anchor_spl::{
     },
 };
 use anchor_spl::metadata::mpl_token_metadata::types::{DataV2, Collection, Creator};
+use gateway::ID as GATEWAY_ID;
 
-
-use crate::state::{Config, NftOrigin, UniversalNFTPayload};
+use crate::state::{Config, NftOrigin, UniversalNFTPayload, TrackingPda};
 
 #[derive(Accounts)]
 pub struct OnRevert<'info> {
@@ -58,7 +58,11 @@ pub struct OnRevert<'info> {
     
     /// CHECK: Gateway program that called this instruction - validated by constraint
     pub gateway_program: UncheckedAccount<'info>,
-    
+
+    /// CHECK: Tracking PDA to store revert sender and message data
+    #[account(mut, seeds = [b"tracking"], bump)]
+    pub tracking_pda: Account<'info, TrackingPda>,
+
     // Programs
     pub token_program: Program<'info, Token>,
     pub associated_token_program: Program<'info, AssociatedToken>,
@@ -70,15 +74,43 @@ pub struct OnRevert<'info> {
 pub fn handler(ctx: Context<OnRevert>, payload_data: Vec<u8>) -> Result<()> {
     let config = &ctx.accounts.config;
 
-    // Validate caller is the authorized Gateway program
+    // Verify that the current instruction was invoked by the Gateway program ID
     require!(
-        ctx.accounts.gateway_program.key() == config.gateway_program,
+        ctx.accounts.gateway_program.key() == GATEWAY_ID,
         ErrorCode::UnauthorizedCaller
     );
+    msg!("Gateway caller verified: {}", ctx.accounts.gateway_program.key());
 
     // Decode payload
     let payload: UniversalNFTPayload = AnchorDeserialize::deserialize(&mut &payload_data[..])
         .map_err(|_| ErrorCode::DeserializationError)?;
+    msg!("Payload decoded successfully - Token ID: {}, Origin Chain ID: {}", payload.token_id, payload.origin_chain_id);
+
+    // Store revert sender and message into tracking PDA state
+    // For this example, we'll derive sender from the first 32 bytes of the payload data (Solana pubkey)
+    let mut sender_bytes = [0u8; 32];
+    if payload_data.len() >= 32 {
+        sender_bytes.copy_from_slice(&payload_data[0..32]);
+    }
+    let revert_sender = Pubkey::from(sender_bytes);
+    let message = String::from_utf8_lossy(&payload_data).to_string();
+
+    let tracking_pda = &mut ctx.accounts.tracking_pda;
+    tracking_pda.last_revert_sender = revert_sender;
+    tracking_pda.last_revert_message = message.clone();
+
+    msg!("Stored revert sender in tracking PDA: {}", tracking_pda.last_revert_sender);
+    msg!("Stored revert message in tracking PDA: {}", tracking_pda.last_revert_message);
+
+    // Check if message contains "revert" - if so, abort with custom error
+    if message.to_lowercase().contains("revert") {
+        msg!("Message contains 'revert' - aborting revert transaction");
+        return Err(ErrorCode::RevertRequested.into());
+    }
+
+    // Log revert details since we're not aborting
+    msg!("Revert details - Sender: {}, Message: '{}', Token ID: {}",
+          revert_sender, message, payload.token_id);
 
     // Extract original sender from payload recipient
     // For reverts, the recipient contains the original sender's address
@@ -175,6 +207,7 @@ pub fn handler(ctx: Context<OnRevert>, payload_data: Vec<u8>) -> Result<()> {
         payload.token_id, ctx.accounts.mint.key(), ctx.accounts.original_sender.key()
     );
 
+    msg!("OnRevert instruction completed successfully");
     Ok(())
 }
 
@@ -195,4 +228,6 @@ pub enum ErrorCode {
     SenderMismatch,
     #[msg("NFT origin mismatch")]
     NFTMismatch,
+    #[msg("Message contains 'revert' - transaction aborted")]
+    RevertRequested,
 }
