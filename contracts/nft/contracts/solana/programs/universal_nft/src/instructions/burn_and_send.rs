@@ -3,7 +3,7 @@ use anchor_spl::{
     associated_token::AssociatedToken,
     token::{burn, Burn, Mint, Token, TokenAccount},
 };
-use anchor_lang::solana_program::program::invoke;
+
 
 use crate::state::{Config, NftOrigin, UniversalNFTPayload};
 
@@ -35,7 +35,7 @@ pub struct BurnAndSend<'info> {
     )]
     pub nft_origin: Account<'info, NftOrigin>,
     
-    /// CHECK: Gateway program for cross-chain calls
+    /// CHECK: Gateway program for cross-chain calls - validated by constraint
     #[account(constraint = gateway_program.key() == config.gateway_program @ ErrorCode::InvalidGateway)]
     pub gateway_program: UncheckedAccount<'info>,
     
@@ -75,31 +75,54 @@ pub fn handler(ctx: Context<BurnAndSend>, dest_chain_id: u64, recipient: Vec<u8>
     let mut payload_data = Vec::new();
     payload.serialize(&mut payload_data).map_err(|_| ErrorCode::SerializationError)?;
 
-    // Prepare Gateway instruction data
-    // Note: This is a placeholder for the actual Gateway instruction format
-    // In practice, you'd need to match the Gateway program's instruction format
-    let gateway_instruction_data = prepare_gateway_call_data(dest_chain_id, payload_data)?;
+    // Direct instruction call to Gateway program
+    // Convert dest_chain_id to Ethereum address format (20 bytes) for receiver
+    let mut receiver = [0u8; 20];
+    // For cross-chain calls, we use the destination chain's gateway address
+    // This should be configured in the program's configuration
+    // For now, we'll use a placeholder that should be replaced with actual logic
+    receiver[0..8].copy_from_slice(&dest_chain_id.to_le_bytes());
 
-    // CPI to Gateway program
-    let gateway_accounts = vec![
-        ctx.accounts.gateway_program.to_account_info(),
-        ctx.accounts.owner.to_account_info(),
-        ctx.accounts.system_program.to_account_info(),
-    ];
+    // Create instruction data for gateway call
+    // The gateway call instruction has the following format:
+    // - discriminator (8 bytes)
+    // - receiver (20 bytes)
+    // - message (variable length)
+    // - revert_options (optional)
+    let mut instruction_data = Vec::new();
 
+    // Gateway call instruction discriminator - this would need to match the actual gateway program
+    // For now, using a placeholder discriminator
+    instruction_data.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]); // 8-byte discriminator
+
+    // Receiver (20 bytes)
+    instruction_data.extend_from_slice(&receiver);
+
+    // Message length + message
+    instruction_data.extend_from_slice(&(payload_data.len() as u32).to_le_bytes());
+    instruction_data.extend_from_slice(&payload_data);
+
+    // No revert options for now
+    instruction_data.extend_from_slice(&0u32.to_le_bytes()); // 0 indicates no revert options
+
+    // Create the instruction
     let gateway_instruction = anchor_lang::solana_program::instruction::Instruction {
         program_id: ctx.accounts.gateway_program.key(),
-        accounts: gateway_accounts.iter()
-            .map(|acc| anchor_lang::solana_program::instruction::AccountMeta {
-                pubkey: acc.key(),
-                is_signer: acc.is_signer,
-                is_writable: acc.is_writable,
-            })
-            .collect(),
-        data: gateway_instruction_data,
+        accounts: vec![
+            anchor_lang::solana_program::instruction::AccountMeta {
+                pubkey: ctx.accounts.owner.key(),
+                is_signer: true,
+                is_writable: true,
+            },
+        ],
+        data: instruction_data,
     };
 
-    invoke(&gateway_instruction, &gateway_accounts)?;
+    // Invoke the gateway instruction
+    anchor_lang::solana_program::program::invoke(
+        &gateway_instruction,
+        &[ctx.accounts.owner.to_account_info()],
+    )?;
 
     msg!(
         "Burned NFT and sent to chain {} - Token ID: {}, Mint: {}", 
@@ -107,25 +130,6 @@ pub fn handler(ctx: Context<BurnAndSend>, dest_chain_id: u64, recipient: Vec<u8>
     );
 
     Ok(())
-}
-
-// Helper function to prepare Gateway call data
-// This would need to match the actual Gateway program's instruction format
-fn prepare_gateway_call_data(dest_chain_id: u64, payload: Vec<u8>) -> Result<Vec<u8>> {
-    // Placeholder implementation - would need actual Gateway instruction encoding
-    let mut instruction_data = Vec::new();
-    
-    // Gateway instruction discriminator (placeholder)
-    instruction_data.extend_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7]); // 8 bytes discriminator
-    
-    // Destination chain ID
-    instruction_data.extend_from_slice(&dest_chain_id.to_le_bytes());
-    
-    // Payload length + payload
-    instruction_data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    instruction_data.extend_from_slice(&payload);
-    
-    Ok(instruction_data)
 }
 
 #[error_code]

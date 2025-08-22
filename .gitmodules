@@ -1,0 +1,3 @@
+[submodule "contracts/nft/contracts/solana/deps/protocol-contracts-solana"]
+	path = contracts/nft/contracts/solana/deps/protocol-contracts-solana
+	url = https://github.com/zeta-chain/protocol-contracts-solana

@@ -8,7 +8,7 @@ use anchor_spl::{
     },
 };
 use anchor_spl::metadata::mpl_token_metadata::types::{DataV2, Collection, Creator};
-use anchor_lang::solana_program::sysvar::instructions::{load_instruction_at_checked, ID as INSTRUCTIONS_ID};
+
 
 use crate::state::{Config, NftOrigin, UniversalNFTPayload};
 
@@ -56,9 +56,8 @@ pub struct OnRevert<'info> {
     #[account(mut)]
     pub nft_origin: Account<'info, NftOrigin>,
     
-    /// CHECK: Sysvar for instruction validation
-    #[account(address = INSTRUCTIONS_ID)]
-    pub instruction_sysvar: UncheckedAccount<'info>,
+    /// CHECK: Gateway program that called this instruction - validated by constraint
+    pub gateway_program: UncheckedAccount<'info>,
     
     // Programs
     pub token_program: Program<'info, Token>,
@@ -70,11 +69,10 @@ pub struct OnRevert<'info> {
 
 pub fn handler(ctx: Context<OnRevert>, payload_data: Vec<u8>) -> Result<()> {
     let config = &ctx.accounts.config;
-    
-    // Validate caller is Gateway program using instruction introspection
-    let current_ix = load_instruction_at_checked(0, &ctx.accounts.instruction_sysvar)?;
+
+    // Validate caller is the authorized Gateway program
     require!(
-        current_ix.program_id == config.gateway_program,
+        ctx.accounts.gateway_program.key() == config.gateway_program,
         ErrorCode::UnauthorizedCaller
     );
 

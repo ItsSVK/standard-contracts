@@ -1,7 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "programs/universal_nft"
+    "programs/universal_nft",
+    "deps/protocol-contracts-solana/programs/gateway"
 ]
 
 [profile.release]
@@ -9,3 +10,4 @@ overflow-checks = true
 
 [workspace.dependencies]
 bincode = "1.3.3"
+gateway = { path = "deps/protocol-contracts-solana/programs/gateway", features = ["cpi"] }
