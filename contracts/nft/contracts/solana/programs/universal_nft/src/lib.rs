@@ -3,7 +3,13 @@ use anchor_lang::prelude::*;
 pub mod instructions;
 pub mod state;
 
-use instructions::{initialize::*, mint_local::*, burn_and_send::*, on_call::*, on_revert::*};
+use instructions::{
+    initialize::*,
+    mint_local::*,
+    burn_and_send::*,
+    on_call::*,
+    on_revert::*
+};
 
 declare_id!("GTC22TGi2sabvNV7ZooPpHVdFL2iFLbGK9SwFaS8i8Rd");
 
@@ -50,6 +56,8 @@ pub mod universal_nft {
     pub fn on_revert(ctx: Context<OnRevert>, payload_data: Vec<u8>) -> Result<()> {
         instructions::on_revert::handler(ctx, payload_data)
     }
+
+
 }
 
 
