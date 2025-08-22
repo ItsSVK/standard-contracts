@@ -138,9 +138,6 @@ pub struct TriggerDepositTracking<'info> {
     /// CHECK: Gateway program for CPI calls
     pub gateway_program: UncheckedAccount<'info>,
 
-    /// CHECK: Gateway PDA - validated by gateway program
-    pub gateway_pda: UncheckedAccount<'info>,
-
     pub system_program: Program<'info, System>,
 }
 
@@ -148,10 +145,11 @@ pub fn trigger_deposit_tracking_handler(
     ctx: Context<TriggerDepositTracking>,
     amount: u64,
     receiver: [u8; 20],
-    _revert_options: Option<RevertOptions>,
+    revert_options: Option<RevertOptions>,
 ) -> Result<()> {
     let gateway_program = ctx.accounts.gateway_program.to_account_info();
 
+    // Create CPI accounts for deposit call
     let cpi_accounts = gateway::cpi::accounts::Call {
         signer: ctx.accounts.signer.to_account_info(),
     };
@@ -159,14 +157,17 @@ pub fn trigger_deposit_tracking_handler(
     let cpi_program = gateway_program;
     let cpi_ctx = CpiContext::new(cpi_program, cpi_accounts);
 
-    // Create message data for the call
-    let message = format!("Deposit triggered for amount: {}", amount);
-    let message_data = message.into_bytes();
+    // Create deposit message data for the call
+    let receiver_hex: String = receiver.iter().map(|b| format!("{:02x}", b)).collect();
+    let deposit_message = format!("deposit:{}:{}:{}", amount, receiver_hex, revert_options.is_some());
+    let message_data = deposit_message.into_bytes();
 
-    // Make CPI call to gateway
-    call(cpi_ctx, receiver, message_data, None)?; // use the receiver parameter, no revert_options for call
+    // Make CPI call to gateway with deposit message (call function expects Option<RevertOptions> as last param)
+    call(cpi_ctx, receiver, message_data, None)?;
 
-    msg!("Deposit triggered successfully for amount: {}", amount);
+    let receiver_preview: String = receiver.iter().take(4).map(|b| format!("{:02x}", b)).collect();
+    msg!("Deposit triggered successfully - Amount: {}, Receiver: {}..., Has Revert Options: {}",
+         amount, receiver_preview, revert_options.is_some());
     Ok(())
 }
 
