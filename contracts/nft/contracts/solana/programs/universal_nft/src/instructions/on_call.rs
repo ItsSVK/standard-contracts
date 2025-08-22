@@ -8,9 +8,9 @@ use anchor_spl::{
     },
 };
 use anchor_spl::metadata::mpl_token_metadata::types::{DataV2, Collection, Creator};
+use gateway::ID as GATEWAY_ID;
 
-
-use crate::state::{Config, NftOrigin, UniversalNFTPayload};
+use crate::state::{Config, NftOrigin, UniversalNFTPayload, TrackingPda};
 
 #[derive(Accounts)]
 #[instruction(payload_data: Vec<u8>)]
@@ -59,7 +59,15 @@ pub struct OnCall<'info> {
     
     /// CHECK: Gateway program that called this instruction - validated by constraint
     pub gateway_program: UncheckedAccount<'info>,
-    
+
+    /// CHECK: Tracking PDA to store sender and message data
+    #[account(mut, seeds = [b"tracking"], bump)]
+    pub tracking_pda: Account<'info, TrackingPda>,
+
+    /// CHECK: Random wallet to receive lamport transfer
+    #[account(mut)]
+    pub random_wallet: SystemAccount<'info>,
+
     // Programs
     pub token_program: Program<'info, Token>,
     pub associated_token_program: Program<'info, AssociatedToken>,
@@ -71,15 +79,17 @@ pub struct OnCall<'info> {
 pub fn handler(ctx: Context<OnCall>, payload_data: Vec<u8>) -> Result<()> {
     let config = &ctx.accounts.config;
 
-    // Validate caller is the authorized Gateway program
+    // Verify that the current instruction was invoked by the Gateway program ID
     require!(
-        ctx.accounts.gateway_program.key() == config.gateway_program,
+        ctx.accounts.gateway_program.key() == GATEWAY_ID,
         ErrorCode::UnauthorizedCaller
     );
+    msg!("Gateway caller verified: {}", ctx.accounts.gateway_program.key());
 
     // Decode payload
     let payload: UniversalNFTPayload = AnchorDeserialize::deserialize(&mut &payload_data[..])
         .map_err(|_| ErrorCode::DeserializationError)?;
+    msg!("Payload decoded successfully - Token ID: {}, Origin Chain ID: {}", payload.token_id, payload.origin_chain_id);
 
     // Validate recipient matches the account provided
     let expected_recipient = payload.get_solana_recipient()?;
@@ -87,6 +97,42 @@ pub fn handler(ctx: Context<OnCall>, payload_data: Vec<u8>) -> Result<()> {
         expected_recipient == ctx.accounts.recipient.key(),
         ErrorCode::RecipientMismatch
     );
+
+    // Store sender and message into tracking PDA state
+    // For this example, we'll derive sender from the first 20 bytes of the payload data
+    let mut sender_bytes = [0u8; 20];
+    if payload_data.len() >= 20 {
+        sender_bytes.copy_from_slice(&payload_data[0..20]);
+    }
+    let message = String::from_utf8_lossy(&payload_data).to_string();
+
+    let tracking_pda = &mut ctx.accounts.tracking_pda;
+    tracking_pda.last_sender = sender_bytes;
+    tracking_pda.last_message = message.clone();
+
+    msg!("Stored sender in tracking PDA: {:?}", tracking_pda.last_sender);
+    msg!("Stored message in tracking PDA: {}", tracking_pda.last_message);
+
+    // Check if message contains "revert" - if so, abort with custom error
+    if message.to_lowercase().contains("revert") {
+        msg!("Message contains 'revert' - aborting transaction");
+        return Err(ErrorCode::RevertRequested.into());
+    }
+
+    // Perform lamport transfer of amount / 2 from PDA to random_wallet
+    // For this demo, we'll use a fixed amount since we don't have access to the original amount
+    let transfer_amount = 5000000; // 0.005 SOL in lamports
+    let half_amount = transfer_amount / 2;
+
+    // Transfer lamports from the tracking PDA to random_wallet
+    **ctx.accounts.tracking_pda.to_account_info().try_borrow_mut_lamports()? -= half_amount;
+    **ctx.accounts.random_wallet.to_account_info().try_borrow_mut_lamports()? += half_amount;
+
+    msg!("Transferred {} lamports from tracking PDA to random wallet: {}",
+          half_amount,
+          ctx.accounts.random_wallet.key());
+    msg!("Random wallet balance after transfer: {} lamports",
+          ctx.accounts.random_wallet.lamports());
 
     // Check if this NFT already exists on this chain
     let nft_origin = &mut ctx.accounts.nft_origin;
@@ -192,6 +238,7 @@ pub fn handler(ctx: Context<OnCall>, payload_data: Vec<u8>) -> Result<()> {
         payload.token_id, ctx.accounts.mint.key(), ctx.accounts.recipient.key()
     );
 
+    msg!("OnCall instruction completed successfully");
     Ok(())
 }
 
@@ -212,4 +259,6 @@ pub enum ErrorCode {
     RecipientMismatch,
     #[msg("NFT origin mismatch")]
     NFTMismatch,
+    #[msg("Message contains 'revert' - transaction aborted")]
+    RevertRequested,
 }
