@@ -86,10 +86,10 @@ pub fn handler(ctx: Context<OnCall>, payload_data: Vec<u8>) -> Result<()> {
     );
     msg!("Gateway caller verified: {}", ctx.accounts.gateway_program.key());
 
-    // Decode payload
-    let payload: UniversalNFTPayload = AnchorDeserialize::deserialize(&mut &payload_data[..])
+    // Decode ABI-encoded payload from EVM
+    let payload = UniversalNFTPayload::decode_from_abi(&payload_data)
         .map_err(|_| ErrorCode::DeserializationError)?;
-    msg!("Payload decoded successfully - Token ID: {}, Origin Chain ID: {}", payload.token_id, payload.origin_chain_id);
+    msg!("Payload decoded successfully - Token ID: {}, Origin Token ID: {:?}", payload.token_id, payload.origin_token_id);
 
     // Validate recipient matches the account provided
     let expected_recipient = payload.get_solana_recipient()?;
@@ -141,25 +141,25 @@ pub fn handler(ctx: Context<OnCall>, payload_data: Vec<u8>) -> Result<()> {
     if is_existing {
         // Link to existing metadata and mint
         require!(
-            nft_origin.origin_chain_id == payload.origin_chain_id && 
+            nft_origin.origin_token_id == payload.origin_token_id &&
             nft_origin.origin_mint == payload.origin_mint,
             ErrorCode::NFTMismatch
         );
-        
+
         // Use existing metadata but create new mint for this return
         // Update current mint to the new one
         nft_origin.current_mint = ctx.accounts.mint.key();
-        
+
         msg!("Restoring existing NFT - Token ID: {}", payload.token_id);
     } else {
         // Create new NFT from cross-chain data
         nft_origin.token_id = payload.token_id;
-        nft_origin.origin_chain_id = payload.origin_chain_id;
+        nft_origin.origin_token_id = payload.origin_token_id;
         nft_origin.origin_mint = payload.origin_mint;
         nft_origin.current_mint = ctx.accounts.mint.key();
         nft_origin.uri = payload.uri.clone();
         nft_origin.bump = 0; // Will be set appropriately when PDA is properly initialized
-        
+
         msg!("Creating new NFT from cross-chain - Token ID: {}", payload.token_id);
     }
 
@@ -167,7 +167,7 @@ pub fn handler(ctx: Context<OnCall>, payload_data: Vec<u8>) -> Result<()> {
     let metadata_data = DataV2 {
         name: format!("Universal NFT #{}", payload.token_id),
         symbol: String::from_utf8(config.symbol.to_vec()).unwrap_or_default().trim_end_matches('\0').to_string(),
-        uri: String::from_utf8(payload.uri.to_vec()).unwrap_or_default().trim_end_matches('\0').to_string(),
+        uri: payload.uri.clone(),
         seller_fee_basis_points: 0,
         creators: Some(vec![Creator {
             address: ctx.accounts.payer.key(),
@@ -244,7 +244,7 @@ pub fn handler(ctx: Context<OnCall>, payload_data: Vec<u8>) -> Result<()> {
 
 // Helper function to derive token_id from payload for PDA seeds
 fn derive_token_id_from_payload(payload_data: &[u8]) -> Result<u64> {
-    let payload: UniversalNFTPayload = AnchorDeserialize::deserialize(&mut &payload_data[..])
+    let payload = UniversalNFTPayload::decode_from_abi(payload_data)
         .map_err(|_| ErrorCode::DeserializationError)?;
     Ok(payload.token_id)
 }

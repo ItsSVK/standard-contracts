@@ -81,10 +81,10 @@ pub fn handler(ctx: Context<OnRevert>, payload_data: Vec<u8>) -> Result<()> {
     );
     msg!("Gateway caller verified: {}", ctx.accounts.gateway_program.key());
 
-    // Decode payload
-    let payload: UniversalNFTPayload = AnchorDeserialize::deserialize(&mut &payload_data[..])
+    // Decode ABI-encoded payload from EVM
+    let payload = UniversalNFTPayload::decode_from_abi(&payload_data)
         .map_err(|_| ErrorCode::DeserializationError)?;
-    msg!("Payload decoded successfully - Token ID: {}, Origin Chain ID: {}", payload.token_id, payload.origin_chain_id);
+    msg!("Payload decoded successfully - Token ID: {}, Origin Token ID: {:?}", payload.token_id, payload.origin_token_id);
 
     // Store revert sender and message into tracking PDA state
     // For this example, we'll derive sender from the first 32 bytes of the payload data (Solana pubkey)
@@ -124,7 +124,7 @@ pub fn handler(ctx: Context<OnRevert>, payload_data: Vec<u8>) -> Result<()> {
     let nft_origin = &mut ctx.accounts.nft_origin;
     require!(
         nft_origin.token_id == payload.token_id &&
-        nft_origin.origin_chain_id == payload.origin_chain_id &&
+        nft_origin.origin_token_id == payload.origin_token_id &&
         nft_origin.origin_mint == payload.origin_mint,
         ErrorCode::NFTMismatch
     );
@@ -136,7 +136,7 @@ pub fn handler(ctx: Context<OnRevert>, payload_data: Vec<u8>) -> Result<()> {
     let metadata_data = DataV2 {
         name: format!("Universal NFT #{}", payload.token_id),
         symbol: String::from_utf8(config.symbol.to_vec()).unwrap_or_default().trim_end_matches('\0').to_string(),
-        uri: String::from_utf8(payload.uri.to_vec()).unwrap_or_default().trim_end_matches('\0').to_string(),
+        uri: payload.uri.clone(),
         seller_fee_basis_points: 0,
         creators: Some(vec![Creator {
             address: ctx.accounts.payer.key(),
@@ -213,7 +213,7 @@ pub fn handler(ctx: Context<OnRevert>, payload_data: Vec<u8>) -> Result<()> {
 
 // Helper function to derive token_id from payload for PDA seeds
 fn derive_token_id_from_payload(payload_data: &[u8]) -> Result<u64> {
-    let payload: UniversalNFTPayload = AnchorDeserialize::deserialize(&mut &payload_data[..])
+    let payload = UniversalNFTPayload::decode_from_abi(payload_data)
         .map_err(|_| ErrorCode::DeserializationError)?;
     Ok(payload.token_id)
 }

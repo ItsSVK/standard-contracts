@@ -64,10 +64,10 @@ pub fn handler(ctx: Context<BurnAndSend>, dest_chain_id: u64, recipient: Vec<u8>
 
     // Create cross-chain payload
     let payload = UniversalNFTPayload {
-        origin_chain_id: nft_origin.origin_chain_id,
+        origin_token_id: nft_origin.origin_token_id,
         origin_mint: nft_origin.origin_mint,
         token_id: nft_origin.token_id,
-        uri: nft_origin.uri,
+        uri: nft_origin.uri.clone(), // URI is now a String
         recipient,
     };
 

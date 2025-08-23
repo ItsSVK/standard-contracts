@@ -172,14 +172,10 @@ pub fn handler(ctx: Context<MintLocal>, _name: String, _symbol: String, uri: Str
     // Store NFT origin mapping
     let nft_origin = &mut ctx.accounts.nft_origin;
     nft_origin.token_id = token_id;
-    nft_origin.origin_chain_id = config.chain_id;
+    nft_origin.origin_token_id = ctx.accounts.mint.key().to_bytes(); // Use mint as canonical token ID
     nft_origin.origin_mint = ctx.accounts.mint.key().to_bytes();
     nft_origin.current_mint = ctx.accounts.mint.key();
-
-    // Convert URI string to fixed-size byte array
-    let uri_bytes = uri.as_bytes();
-    nft_origin.uri[..uri_bytes.len().min(200)].copy_from_slice(&uri_bytes[..uri_bytes.len().min(200)]);
-    nft_origin.uri[uri_bytes.len().min(200)..].fill(0);
+    nft_origin.uri = uri.clone(); // URI is now a String
 
     nft_origin.bump = ctx.bumps.nft_origin;
 

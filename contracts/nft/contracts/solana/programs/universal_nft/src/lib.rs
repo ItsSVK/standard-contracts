@@ -69,7 +69,22 @@ pub mod universal_nft {
         token_id: u64,
         uri: String,
     ) -> Result<()> {
-        let message = build_message(receiver_evm, solana_mint, token_id, uri);
+        // Create canonical origin_token_id from solana_mint and token_id
+        // This creates a deterministic bytes32 identifier for the EVM side
+        let mut origin_token_id = [0u8; 32];
+        let mint_bytes = solana_mint.to_bytes();
+        let token_id_bytes = token_id.to_be_bytes();
+
+        // Use first 24 bytes of mint + 8 bytes of token_id to create unique identifier
+        origin_token_id[0..24].copy_from_slice(&mint_bytes[0..24]);
+        origin_token_id[24..32].copy_from_slice(&token_id_bytes);
+
+        let message = build_message(
+            origin_token_id,
+            solana_mint.to_bytes(),
+            receiver_evm.to_vec(),
+            uri
+        );
 
         // CPI into Zetachain Gateway `deposit` instruction
         // ZRC20 = unused for NFTs → pass Pubkey::default()
@@ -115,28 +130,44 @@ pub struct TransferToEvm<'info> {
 }
 
 /// Build ABI-compatible message for EVM side
-/// Format: [20 bytes receiver] + [32 bytes solana_mint] + [8 bytes token_id] + [200 bytes uri]
+/// Format: abi.encode(bytes32 originTokenId, bytes32 originMint, bytes recipient, string uri)
+/// This matches the UniversalNFTSolana.sol decoder expectations
 fn build_message(
-    receiver: [u8; 20],
-    solana_mint: Pubkey,
-    token_id: u64,
+    origin_token_id: [u8; 32],
+    origin_mint: [u8; 32],
+    recipient: Vec<u8>,
     uri: String,
 ) -> Vec<u8> {
     let mut buf = Vec::new();
 
-    // receiver (20 bytes, already passed as array)
-    buf.extend_from_slice(&receiver);
+    // bytes32 originTokenId (32 bytes)
+    buf.extend_from_slice(&origin_token_id);
 
-    // solana mint (32 bytes)
-    buf.extend_from_slice(&solana_mint.to_bytes());
+    // bytes32 originMint (32 bytes)
+    buf.extend_from_slice(&origin_mint);
 
-    // token id (8 bytes big-endian)
-    buf.extend_from_slice(&token_id.to_be_bytes());
+    // bytes recipient - ABI encoded with length prefix
+    let recipient_len = recipient.len() as u64;
+    let mut recipient_len_bytes = [0u8; 32]; // 32-byte length prefix
+    recipient_len_bytes[24..32].copy_from_slice(&recipient_len.to_be_bytes()); // big-endian in last 8 bytes
+    buf.extend_from_slice(&recipient_len_bytes);
+    buf.extend_from_slice(&recipient); // recipient data
 
-    // uri (200 bytes padded)
-    let mut uri_bytes = uri.into_bytes();
-    uri_bytes.resize(200, 0); // pad with null bytes
-    buf.extend_from_slice(&uri_bytes);
+    // Pad recipient to 32-byte boundary
+    let recipient_padding = (32 - (recipient.len() % 32)) % 32;
+    buf.extend_from_slice(&vec![0u8; recipient_padding]);
+
+    // string uri - ABI encoded with length prefix
+    let uri_bytes = uri.into_bytes();
+    let uri_len = uri_bytes.len() as u64;
+    let mut uri_len_bytes = [0u8; 32]; // 32-byte length prefix
+    uri_len_bytes[24..32].copy_from_slice(&uri_len.to_be_bytes()); // big-endian in last 8 bytes
+    buf.extend_from_slice(&uri_len_bytes);
+    buf.extend_from_slice(&uri_bytes); // UTF-8 string data
+
+    // Pad URI to 32-byte boundary
+    let uri_padding = (32 - (uri_bytes.len() % 32)) % 32;
+    buf.extend_from_slice(&vec![0u8; uri_padding]);
 
     buf
 }
