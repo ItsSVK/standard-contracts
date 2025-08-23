@@ -10,7 +10,7 @@ echo "======================================"
 
 # Configuration
 SOLANA_NETWORK="devnet"
-PROGRAM_ID="GTC22TGi2sabvNV7ZooPpHVdFL2iFLbGK9SwFaS8i8Rd"
+PROGRAM_ID="Be5VcQUF7TKq54HxfZEpDz4dVYPXqDS2fDBiVBd6We1v"
 
 echo "📋 Environment Setup:"
 echo "- Solana Network: $SOLANA_NETWORK"

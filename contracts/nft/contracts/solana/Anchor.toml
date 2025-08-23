@@ -6,14 +6,15 @@ package_manager = "yarn"
 resolution = true
 skip-lint = false
 
-[programs.localnet]
-universal_nft = "GTC22TGi2sabvNV7ZooPpHVdFL2iFLbGK9SwFaS8i8Rd"
+[programs.devnet]
+gateway = "ZETAjseVjuFsxdRxo6MmTCvqFwb3ZHUx56Co3vCmGis"
+universal_nft = "Be5VcQUF7TKq54HxfZEpDz4dVYPXqDS2fDBiVBd6We1v"
 
 [registry]
-url = "https://api.apr.dev"
+url = "https://api.devnet.solana.com"
 
 [provider]
-cluster = "localnet"
+cluster = "devnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
