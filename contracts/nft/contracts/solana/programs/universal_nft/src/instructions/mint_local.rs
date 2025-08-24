@@ -137,7 +137,20 @@ pub fn handler(ctx: Context<MintLocal>, _name: String, _symbol: String, uri: Str
         None, // collection_details
     )?;
 
-    // Create master edition (makes it an NFT with max_supply = 0)
+    // Mint one token to recipient FIRST
+    mint_to(
+        CpiContext::new(
+            ctx.accounts.token_program.to_account_info(),
+            MintTo {
+                mint: ctx.accounts.mint.to_account_info(),
+                to: ctx.accounts.token_account.to_account_info(),
+                authority: ctx.accounts.payer.to_account_info(),
+            },
+        ),
+        1,
+    )?;
+
+    // Create master edition AFTER token is minted (makes it an NFT with max_supply = 0)
     create_master_edition_v3(
         CpiContext::new(
             ctx.accounts.metadata_program.to_account_info(),
@@ -154,19 +167,6 @@ pub fn handler(ctx: Context<MintLocal>, _name: String, _symbol: String, uri: Str
             },
         ),
         Some(0), // max_supply = 0 for unique NFT
-    )?;
-
-    // Mint one token to recipient
-    mint_to(
-        CpiContext::new(
-            ctx.accounts.token_program.to_account_info(),
-            MintTo {
-                mint: ctx.accounts.mint.to_account_info(),
-                to: ctx.accounts.token_account.to_account_info(),
-                authority: ctx.accounts.payer.to_account_info(),
-            },
-        ),
-        1,
     )?;
 
     // Store NFT origin mapping

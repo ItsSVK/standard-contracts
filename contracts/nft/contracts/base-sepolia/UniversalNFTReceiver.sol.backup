@@ -239,8 +239,8 @@ contract UniversalNFTReceiver is
      * @return A unique token ID for this chain
      */
     function _generateTokenId(bytes32 solanaMint, uint256 solanaTokenId) internal returns (uint256) {
-        // Create a hash from Solana mint and token ID to ensure uniqueness
-        bytes32 hash = keccak256(abi.encodePacked(solanaMint, solanaTokenId, block.timestamp, _nextTokenId++));
+        // Create a deterministic hash from Solana mint and token ID (no block.timestamp)
+        bytes32 hash = keccak256(abi.encodePacked("SOLANA", solanaMint, solanaTokenId, _nextTokenId++));
         return uint256(hash) % (2**128); // Keep within reasonable bounds for NFT token IDs
     }
 

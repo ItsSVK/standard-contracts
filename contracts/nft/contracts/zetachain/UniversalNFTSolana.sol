@@ -33,30 +33,34 @@ import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Own
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 
 // Core and gateway interfaces from repo (assumed present)
-import "./UniversalNFTCore.sol";
 import "@zetachain/protocol-contracts/contracts/zevm/interfaces/UniversalContract.sol";
+import "@zetachain/protocol-contracts/contracts/zevm/interfaces/IGatewayZEVM.sol";
+import "@zetachain/protocol-contracts/contracts/zevm/interfaces/IWZETA.sol";
+import "@zetachain/protocol-contracts/contracts/zevm/GatewayZEVM.sol";
 import "@zetachain/protocol-contracts/contracts/Revert.sol";
+import {SwapHelperLib} from "@zetachain/toolkit/contracts/SwapHelperLib.sol";
+
+// Import additional types needed for EVM message handling
+import "@zetachain/protocol-contracts/contracts/zevm/interfaces/IZRC20.sol";
+import "../shared/UniversalNFTEvents.sol";
 
 contract UniversalNFTSolana is
-    Initializable,
+    UniversalContract,
     ERC721Upgradeable,
     ERC721URIStorageUpgradeable,
-    ERC721EnumerableUpgradeable,
-    ERC721PausableUpgradeable,
     OwnableUpgradeable,
-    ERC721BurnableUpgradeable,
-    UUPSUpgradeable,
-    UniversalNFTCore,
-    UniversalContract
+    UniversalNFTEvents
 {
-    // Mapping from origin bytes32 token id (canonical id from Solana) -> local ERC721 id
-    mapping(bytes32 => uint256) public originToLocal;
-    // Reverse mapping (local id -> origin bytes32). Useful for UI / traceability
-    mapping(uint256 => bytes32) public localToOrigin;
-    // Replay protection keyed by origin bytes32 token id
-    mapping(bytes32 => bool) public processedOrigin;
+    // Gateway and core references
+    GatewayZEVM public gateway;
+    address public uniswapRouter;
+    uint256 public gasLimitAmount;
+    mapping(address => bytes) public connected;
 
-    // Local monotonically increasing counter for numeric ERC721 ids
+    // Solana-specific functionality
+    mapping(bytes32 => uint256) public originToLocal;
+    mapping(uint256 => bytes32) public localToOrigin;
+    mapping(bytes32 => bool) public processedOrigin;
     uint256 private _localCounter;
 
     // Events
@@ -67,11 +71,136 @@ contract UniversalNFTSolana is
     error InvalidSolanaPayload();
     error SolanaMintAlreadyProcessed(bytes32 originTokenId);
     error InvalidRecipientLength();
+    error Unauthorized();
+    error InvalidAddress();
+    error InvalidGasLimit();
+
+    // Modifiers
+    modifier onlyGateway() {
+        if (msg.sender != address(gateway)) revert Unauthorized();
+        _;
+    }
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
     }
+
+    /**
+     * @notice Entrypoint called by Zeta gateway on inbound cross-chain messages
+     * @dev Handles both Solana and EVM messages by detecting payload format
+     */
+    function onCall(
+        MessageContext calldata context,
+        address zrc20,
+        uint256 amount,
+        bytes calldata message
+    ) external onlyGateway {
+        // Check if this is a Solana-originated message by attempting to decode Solana payload
+        if (_isSolanaMessage(message)) {
+            _handleSolanaMessage(context, zrc20, amount, message);
+        } else {
+            // For EVM messages, handle using UniversalNFTCore-style logic
+            _handleEVMMessage(context, zrc20, amount, message);
+        }
+    }
+
+    /**
+     * @notice Handle revert messages (callable by gateway)
+     * @dev Since we can't override UniversalNFTCore's onRevert, we implement our own logic
+     */
+    function onRevert(RevertContext calldata context) external onlyGateway {
+        // Check if this is a Solana revert message
+        if (_isSolanaRevert(context.revertMessage)) {
+            _handleSolanaRevert(context);
+        } else {
+            // For EVM reverts, handle using UniversalNFTCore-style logic
+            _handleEVMRevert(context);
+        }
+    }
+
+    // Internal function to handle EVM messages (delegates to parent logic)
+    function _handleEVMMessage(
+        MessageContext calldata context,
+        address zrc20,
+        uint256 amount,
+        bytes calldata message
+    ) internal {
+        // Replicate the parent onCall logic here since we can't call super
+        if (keccak256(context.sender) != keccak256(connected[zrc20])) {
+            revert("Unauthorized");
+        }
+
+        (
+            address destination,
+            address receiver,
+            uint256 tokenId,
+            string memory uri,
+            address sender
+        ) = abi.decode(message, (address, address, uint256, string, address));
+
+        if (destination == address(0)) {
+            _safeMint(receiver, tokenId);
+            _setTokenURI(tokenId, uri);
+            emit TokenTransferReceived(receiver, tokenId, uri);
+        } else {
+            (address gasZRC20, uint256 gasFee) = IZRC20(destination)
+                .withdrawGasFeeWithGasLimit(gasLimitAmount);
+            if (destination != gasZRC20) revert("InvalidAddress");
+
+            uint256 out = SwapHelperLib.swapExactTokensForTokens(
+                uniswapRouter,
+                zrc20,
+                amount,
+                destination,
+                0
+            );
+
+            if (!IZRC20(destination).approve(address(gateway), out)) {
+                revert("ApproveFailed");
+            }
+            gateway.withdrawAndCall(
+                connected[destination],
+                out - gasFee,
+                destination,
+                abi.encode(receiver, tokenId, uri, out - gasFee, sender),
+                CallOptions(gasLimitAmount, false),
+                RevertOptions(
+                    address(this),
+                    true,
+                    address(0),
+                    abi.encode(receiver, tokenId, uri, sender),
+                    0
+                )
+            );
+        }
+        emit TokenTransferToDestination(receiver, destination, tokenId, uri);
+    }
+
+    // Internal function to handle EVM reverts (delegates to parent logic)
+    function _handleEVMRevert(RevertContext calldata context) internal {
+        // Replicate the parent onRevert logic here since we can't call super
+        (, uint256 tokenId, string memory uri, address sender) = abi.decode(
+            context.revertMessage,
+            (address, uint256, string, address)
+        );
+        _safeMint(sender, tokenId);
+        _setTokenURI(tokenId, uri);
+        emit TokenTransferReverted(
+            sender,
+            tokenId,
+            uri,
+            context.asset,
+            context.amount
+        );
+
+        if (context.amount > 0 && context.asset != address(0)) {
+            if (!IZRC20(context.asset).transfer(sender, context.amount)) {
+                revert("TokenRefundFailed");
+            }
+        }
+    }
+
 
     /**
      * @notice Initialize the contract (upgradeable)
@@ -85,54 +214,21 @@ contract UniversalNFTSolana is
         uint256 gasLimit,
         address uniswapRouterAddress
     ) public initializer {
+        // Initialize ERC721 components
         __ERC721_init(name_, symbol_);
-        __ERC721Enumerable_init();
         __ERC721URIStorage_init();
-        __ERC721Pausable_init();
-        __Ownable_init();
-        __ERC721Burnable_init();
-        __UUPSUpgradeable_init();
+        __Ownable_init(initialOwner);
 
-        // UniversalNFTCore initializer (assumes this function exists there)
-        __UniversalNFTCore_init(gatewayAddress, gasLimit, uniswapRouterAddress);
-
-        // Set owner if provided
-        if (initialOwner != address(0)) {
-            _transferOwnership(initialOwner);
+        // Initialize gateway and settings
+        if (gatewayAddress == address(0) || uniswapRouterAddress == address(0)) {
+            revert("InvalidAddress");
         }
-    }
-
-    /**
-     * @notice Entrypoint called by Zeta gateway on inbound cross-chain messages
-     * @dev Delegates to Solana handler if chainID matches Solana; otherwise uses core behavior
-     */
-    function onCall(
-        MessageContext calldata context,
-        address zrc20,
-        uint256 amount,
-        bytes calldata message
-    ) external override onlyGateway {
-        // Replace magic numbers with named constants if available in your environment/config.
-        // Here we detect Solana via chainID (example IDs used by the project)
-        // If context.chainID corresponds to Solana (devnet or other) handle here
-        if (_isSolanaChain(context.chainID)) {
-            _handleSolanaMessage(context, zrc20, amount, message);
-        } else {
-            // Use core EVM path
-            super.onCall(context, zrc20, amount, message);
+        if (gasLimit == 0) {
+            revert("InvalidGasLimit");
         }
-    }
-
-    /**
-     * @notice Handle revert messages (callable by gateway)
-     */
-    function onRevert(RevertContext calldata context) external override onlyGateway {
-        // If revert from Solana, handle accordingly
-        if (_isSolanaRevert(context.revertMessage)) {
-            _handleSolanaRevert(context);
-        } else {
-            super.onRevert(context);
-        }
+        gateway = GatewayZEVM(payable(gatewayAddress));
+        uniswapRouter = uniswapRouterAddress;
+        gasLimitAmount = gasLimit;
     }
 
     // ----------------------------
@@ -140,21 +236,44 @@ contract UniversalNFTSolana is
     // ----------------------------
 
     /**
-     * @dev Determine whether chain id belongs to Solana environment.
-     *      You should replace the sample checks with authoritative chain IDs or a config mapping.
+     * @dev Determine whether message is a Solana-originated payload by attempting to decode it
      */
-    function _isSolanaChain(uint256 chainId) internal pure returns (bool) {
-        // Example values — replace with actual chain IDs used in your system
-        // e.g., devnet = 1, mainnet=2 etc. Use constants or read from config in production.
-        return (chainId == 501 || chainId == 103);
+    function _isSolanaMessage(bytes calldata message) internal view returns (bool) {
+        // Try to decode as Solana payload format: (bytes32 originTokenId, bytes32 originMint, bytes recipient, string uri)
+        // This is more reliable than checking chain IDs since Solana payloads have a specific format
+        if (message.length < 128) { // Minimum length for (bytes32, bytes32, bytes20, string)
+            return false;
+        }
+
+        // Attempt to decode - if it succeeds, it's likely a Solana message
+        try this._decodeSolanaPayload(message) returns (bytes32, bytes32, bytes memory, string memory) {
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     /**
-     * @dev Determine whether revert message likely originates from Solana
+     * @dev Helper function to decode Solana payload for validation
      */
-    function _isSolanaRevert(bytes calldata revertMessage) internal pure returns (bool) {
-        // Very loose check — ensure your Solana revert format is known and robustly checked
-        return revertMessage.length >= 32; // at minimum must contain an originTokenId
+    function _decodeSolanaPayload(bytes calldata message) external pure returns (bytes32, bytes32, bytes memory, string memory) {
+        return abi.decode(message, (bytes32, bytes32, bytes, string));
+    }
+
+    /**
+     * @dev Determine whether revert message is Solana format by attempting to decode it
+     */
+    function _isSolanaRevert(bytes calldata revertMessage) internal view returns (bool) {
+        // Try to decode as Solana revert format: (bytes32 originTokenId, bytes32 originMint, bytes recipient, string uri)
+        if (revertMessage.length < 128) {
+            return false;
+        }
+
+        try this._decodeSolanaPayload(revertMessage) returns (bytes32, bytes32, bytes memory, string memory) {
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     /**
@@ -171,23 +290,10 @@ contract UniversalNFTSolana is
         uint256 /* amount */,
         bytes calldata message
     ) internal {
-        // Safely decode with ABI. If Solana encodes differently, change decoding accordingly.
-        // We expect: (bytes32 originTokenId, bytes32 originMint, bytes recipient, string uri)
-        bytes32 originTokenId;
-        bytes32 originMint;
-        bytes memory recipientBytes;
-        string memory uri;
-
-        // Try decode and revert on failure
-        try abi.decode(message, (bytes32, bytes32, bytes, string)) returns (bytes32 _originTokenId, bytes32 _originMint, bytes memory _recipient, string memory _uri) {
-            originTokenId = _originTokenId;
-            originMint = _originMint;
-            recipientBytes = _recipient;
-            uri = _uri;
-        } catch {
-            // If decode failed, try an alternate legacy decode (if necessary), otherwise revert
-            revert InvalidSolanaPayload();
-        }
+        // Decode Solana payload using the helper function
+        // Expected format: (bytes32 originTokenId, bytes32 originMint, bytes recipient, string uri)
+        (bytes32 originTokenId, bytes32 originMint, bytes memory recipientBytes, string memory uri) =
+            this._decodeSolanaPayload(message);
 
         // Validate recipient length: prefer 32, accept 20
         if (!(recipientBytes.length == 20 || recipientBytes.length == 32)) {
@@ -232,21 +338,10 @@ contract UniversalNFTSolana is
      * Expected revertMessage ABI: abi.encode(bytes32 originTokenId, bytes32 originMint, bytes recipient, string uri)
      */
     function _handleSolanaRevert(RevertContext calldata context) internal {
-        bytes32 originTokenId;
-        bytes32 originMint;
-        bytes memory recipientBytes;
-        string memory uri;
-
-        // Attempt decode
-        try abi.decode(context.revertMessage, (bytes32, bytes32, bytes, string)) returns (bytes32 _originTokenId, bytes32 _originMint, bytes memory _recipient, string memory _uri) {
-            originTokenId = _originTokenId;
-            originMint = _originMint;
-            recipientBytes = _recipient;
-            uri = _uri;
-        } catch {
-            // If cannot decode, revert silently (or emit) — safer to abort revert handling
-            return;
-        }
+        // Attempt to decode Solana revert message
+        // If it fails, revert handling is aborted (safer approach)
+        (bytes32 originTokenId, bytes32 originMint, bytes memory recipientBytes, string memory uri) =
+            this._decodeSolanaPayload(context.revertMessage);
 
         address originalReceiver = _bytesToAddress(recipientBytes);
 
@@ -301,40 +396,11 @@ contract UniversalNFTSolana is
         return address(uint160(uint256(addr)));
     }
 
-    // ----------------------------
-    // ERC721 overrides & admin
-    // ----------------------------
-
-    function _beforeTokenTransfer(address from, address to, uint256 tokenId) internal override(ERC721Upgradeable, ERC721PausableUpgradeable, ERC721EnumerableUpgradeable) {
-        super._beforeTokenTransfer(from, to, tokenId);
-    }
-
-    function supportsInterface(bytes4 interfaceId) public view override(ERC721Upgradeable, ERC721EnumerableUpgradeable, ERC721URIStorageUpgradeable, UniversalNFTCore) returns (bool) {
-        return super.supportsInterface(interfaceId);
-    }
-
-    function tokenURI(uint256 tokenId) public view override(ERC721Upgradeable, ERC721URIStorageUpgradeable, UniversalNFTCore) returns (string memory) {
-        return super.tokenURI(tokenId);
-    }
-
     // Upgrade authorization
-    function _authorizeUpgrade(address newImplementation) internal override onlyOwner {}
-
-    // Pause/unpause helpers
-    function pause() public onlyOwner {
-        _pause();
-    }
-
-    function unpause() public onlyOwner {
-        _unpause();
-    }
+    function _authorizeUpgrade(address newImplementation) internal onlyOwner {}
 
     // Allow receiving native tokens (ZETA) for gas/payment flows
     receive() external payable {}
-
-    // ----------------------------
-    // View helpers
-    // ----------------------------
 
     /**
      * @notice Get origin (bytes32) for a local token id
@@ -348,5 +414,14 @@ contract UniversalNFTSolana is
      */
     function localOf(bytes32 originTokenId) external view returns (uint256) {
         return originToLocal[originTokenId];
+    }
+
+    // Required ERC721 overrides
+    function supportsInterface(bytes4 interfaceId) public view override(ERC721Upgradeable, ERC721URIStorageUpgradeable) returns (bool) {
+        return super.supportsInterface(interfaceId);
+    }
+
+    function tokenURI(uint256 tokenId) public view override(ERC721Upgradeable, ERC721URIStorageUpgradeable) returns (string memory) {
+        return super.tokenURI(tokenId);
     }
 }

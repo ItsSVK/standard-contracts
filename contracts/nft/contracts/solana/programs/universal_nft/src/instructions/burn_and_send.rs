@@ -4,6 +4,9 @@ use anchor_spl::{
     token::{burn, Burn, Mint, Token, TokenAccount},
 };
 
+use gateway::cpi::call as gateway_call_cpi;
+use gateway::program::Gateway;
+use gateway::RevertOptions;
 
 use crate::state::{Config, NftOrigin, UniversalNFTPayload};
 
@@ -34,11 +37,11 @@ pub struct BurnAndSend<'info> {
         constraint = nft_origin.current_mint == mint.key() @ ErrorCode::MintMismatch
     )]
     pub nft_origin: Account<'info, NftOrigin>,
-    
+
     /// CHECK: Gateway program for cross-chain calls - validated by constraint
     #[account(constraint = gateway_program.key() == config.gateway_program @ ErrorCode::InvalidGateway)]
-    pub gateway_program: UncheckedAccount<'info>,
-    
+    pub gateway_program: Program<'info, Gateway>,
+
     // Programs
     pub token_program: Program<'info, Token>,
     pub associated_token_program: Program<'info, AssociatedToken>,
@@ -68,60 +71,52 @@ pub fn handler(ctx: Context<BurnAndSend>, dest_chain_id: u64, recipient: Vec<u8>
         origin_mint: nft_origin.origin_mint,
         token_id: nft_origin.token_id,
         uri: nft_origin.uri.clone(), // URI is now a String
-        recipient,
+        recipient: recipient.clone(),
     };
 
     // Serialize payload for Gateway call
     let mut payload_data = Vec::new();
     payload.serialize(&mut payload_data).map_err(|_| ErrorCode::SerializationError)?;
 
-    // Direct instruction call to Gateway program
-    // Convert dest_chain_id to Ethereum address format (20 bytes) for receiver
+    // Convert recipient to 20-byte Ethereum address format
+    // Note: For Base Sepolia, this should be the deployed UniversalNFTReceiver contract address
+    // Example: 0x1234567890123456789012345678901234567890
+    // TODO: Replace with actual deployed contract address from deployment scripts
     let mut receiver = [0u8; 20];
-    // For cross-chain calls, we use the destination chain's gateway address
-    // This should be configured in the program's configuration
-    // For now, we'll use a placeholder that should be replaced with actual logic
-    receiver[0..8].copy_from_slice(&dest_chain_id.to_le_bytes());
+    if recipient.len() >= 20 {
+        receiver.copy_from_slice(&recipient[0..20]);
+    } else {
+        // If recipient is shorter than 20 bytes, pad with zeros
+        receiver[0..recipient.len()].copy_from_slice(&recipient);
+    }
 
-    // Create instruction data for gateway call
-    // The gateway call instruction has the following format:
-    // - discriminator (8 bytes)
-    // - receiver (20 bytes)
-    // - message (variable length)
-    // - revert_options (optional)
-    let mut instruction_data = Vec::new();
+    msg!("Sending to receiver address: {:?}", receiver);
 
-    // Gateway call instruction discriminator - this would need to match the actual gateway program
-    // For now, using a placeholder discriminator
-    instruction_data.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]); // 8-byte discriminator
+    // Set up revert options
+    // For this example, we'll use the owner as the revert address and a simple abort address
+    let revert_options = Some(RevertOptions {
+        revert_address: ctx.accounts.owner.key(),
+        abort_address: [0u8; 20], // Zero address as abort address
+        call_on_revert: true,
+        revert_message: payload_data.clone(), // Include original payload in revert message
+        on_revert_gas_limit: 200000, // Gas limit for revert operations
+    });
 
-    // Receiver (20 bytes)
-    instruction_data.extend_from_slice(&receiver);
+    // Create CPI context for gateway call
+    // The call instruction only requires a signer, no gateway PDA needed
+    let cpi_ctx = CpiContext::new(
+        ctx.accounts.gateway_program.to_account_info(),
+        gateway::cpi::accounts::Call {
+            signer: ctx.accounts.owner.to_account_info(),
+        },
+    );
 
-    // Message length + message
-    instruction_data.extend_from_slice(&(payload_data.len() as u32).to_le_bytes());
-    instruction_data.extend_from_slice(&payload_data);
-
-    // No revert options for now
-    instruction_data.extend_from_slice(&0u32.to_le_bytes()); // 0 indicates no revert options
-
-    // Create the instruction
-    let gateway_instruction = anchor_lang::solana_program::instruction::Instruction {
-        program_id: ctx.accounts.gateway_program.key(),
-        accounts: vec![
-            anchor_lang::solana_program::instruction::AccountMeta {
-                pubkey: ctx.accounts.owner.key(),
-                is_signer: true,
-                is_writable: true,
-            },
-        ],
-        data: instruction_data,
-    };
-
-    // Invoke the gateway instruction
-    anchor_lang::solana_program::program::invoke(
-        &gateway_instruction,
-        &[ctx.accounts.owner.to_account_info()],
+    // Call the gateway's call function
+    gateway_call_cpi(
+        cpi_ctx,
+        receiver,
+        payload_data,
+        revert_options,
     )?;
 
     msg!(

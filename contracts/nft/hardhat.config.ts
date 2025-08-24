@@ -11,6 +11,14 @@ import "@openzeppelin/hardhat-upgrades";
 
 const config: HardhatUserConfig = {
   ...getHardhatConfig({ accounts: [process.env.PRIVATE_KEY] }),
+  networks: {
+    hardhat: {
+      // Local network for testing
+    },
+    localhost: {
+      url: "http://127.0.0.1:8545",
+    },
+  },
   solidity: {
     compilers: [
       {
